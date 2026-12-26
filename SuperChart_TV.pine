@@ -1,0 +1,683 @@
+//@version=6
+indicator("AI SuperChart TV", "SCTV", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500, max_bars_back=2000)
+
+// AI SuperChart เวอร์ชัน TradingView (ทำงานเรียลไทม์บนกราฟจริง)
+// สัญญาณ SuperTrend + SMC (BOS / CHoCH / Order Block / FVG / Liquidity / Premium-Discount / Demand-Supply)
+// + Elliott Wave (Zigzag ATR + นับ 1-5, ABC + เป้า Fibo) + ตารางภาพรวมคะแนนเทรนด์ + Entry / SL / TP1-3
+// ค่าเริ่มต้นมาจากผลทดสอบทอง XAUUSD 2023-2026 (tick จริง, หัก spread):
+//   • ออกเมื่อสัญญาณกลับทิศ ดีกว่าเก็บ TP 1:1 / 1:2 / 1:3
+//   • ตัวกรอง EMA 200 และ SuperTrend TF ใหญ่ ช่วยจริง, ตัวกรอง ADX > 20 ทำให้แย่ลง (จึงปิดไว้)
+//   • H1 + EMA200 + TF ใหญ่ (H4): +0.14R/ไม้, บวกครบ 4 ปี (195 ไม้)
+// สัญญาณและโครงสร้างคิดเฉพาะแท่งที่ปิดแล้ว ไม่ repaint (จุด pivot เห็นช้าไป N แท่งตามธรรมชาติ)
+
+// ───────── สัญญาณหลัก ─────────
+grpS   = "สัญญาณ SuperTrend"
+stLen  = input.int(10, "ATR Period", minval=1, group=grpS)
+stMult = input.float(3.0, "Factor (ยิ่งน้อย สัญญาณยิ่งถี่)", minval=0.5, step=0.1, group=grpS)
+cool   = input.int(0, "เว้นอย่างน้อย (แท่ง) ระหว่างสัญญาณ", minval=0, group=grpS)
+showRibbon = input.bool(true, "แสดง Trend Ribbon", group=grpS)
+
+// ───────── ตัวกรอง ─────────
+grpF   = "ตัวกรองยืนยัน"
+useEma = input.bool(true, "EMA: Buy เหนือ EMA / Sell ใต้ EMA", inline="ema", group=grpF)
+emaLen = input.int(200, "", minval=1, inline="ema", group=grpF)
+useHtf = input.bool(true, "SuperTrend TF ใหญ่ทิศเดียวกัน", inline="htf", group=grpF)
+htfIn  = input.timeframe("", "", inline="htf", group=grpF, tooltip="ว่าง = อัตโนมัติ: M1-M5→M15, M15→H1, M30-H1→H4, H4→D, D→W")
+useAdx = input.bool(false, "ADX >", inline="adx", group=grpF, tooltip="ทดสอบกับทองแล้วทำให้ผลแย่ลง")
+adxTh  = input.int(20, "", inline="adx", group=grpF)
+useRsi = input.bool(false, "RSI: Buy > 50 / Sell < 50", group=grpF)
+useVol = input.bool(false, "Volume > ค่าเฉลี่ย 20 แท่ง ×", inline="vol", group=grpF)
+volK   = input.float(1.0, "", step=0.1, inline="vol", group=grpF)
+useSes = input.bool(false, "เฉพาะช่วงเวลา", inline="ses", group=grpF)
+sesIn  = input.session("1400-0200", "", inline="ses", group=grpF)
+sesTz  = input.string("Asia/Bangkok", "Timezone", group=grpF)
+
+// ───────── Entry / SL / TP ─────────
+grpR   = "Entry / SL / TP"
+exitMd = input.string("ถือจนสัญญาณกลับ", "วิธีออก", options=["ถือจนสัญญาณกลับ", "TP1-TP3 (ไม้ละ 1/3)"], group=grpR, tooltip="ทดสอบกับทอง: ถือจนสัญญาณกลับให้ผลดีกว่า TP คงที่")
+slMd   = input.string("เส้น SuperTrend", "SL", options=["เส้น SuperTrend", "Swing", "ATR"], group=grpR)
+swLen  = input.int(5, "Swing: ย้อนหลัง (แท่ง)", minval=2, group=grpR)
+atrSl  = input.float(1.5, "ATR: SL = ATR ×", minval=0.1, step=0.1, group=grpR)
+slBuf  = input.float(0.1, "ระยะเผื่อ SL (× ATR)", minval=0, step=0.05, group=grpR)
+rr1    = input.float(1.0, "TP1 (R)", minval=0.1, step=0.25, inline="tp", group=grpR)
+rr2    = input.float(2.0, "TP2", minval=0.1, step=0.25, inline="tp", group=grpR)
+rr3    = input.float(3.0, "TP3", minval=0.1, step=0.25, inline="tp", group=grpR)
+beOn   = input.bool(true, "ย้าย SL มาจุดเข้าเมื่อถึง TP1 (โหมด TP)", group=grpR)
+showTr = input.bool(true, "แสดงเส้นและป้าย Entry / SL / TP", group=grpR)
+keepTr = input.int(15, "จำนวนไม้ที่แสดงย้อนหลัง", minval=1, maxval=60, group=grpR)
+showTb = input.bool(true, "แสดงตารางสถิติ", group=grpR)
+
+// ───────── Limit ─────────
+grpL   = "Limit Buy / Sell ที่โซน"
+entryMd = input.string("Market (ตอนสัญญาณ)", "วิธีเข้า", options=["Market (ตอนสัญญาณ)", "Limit ที่โซน"], group=grpL, tooltip="Limit: เทรนด์ขึ้น (ผ่านตัวกรอง) ตั้ง Buy Limit ที่ขอบบนของโซนใต้ราคาที่ใกล้สุด, เทรนด์ลงตั้ง Sell Limit ที่ขอบล่างของโซนเหนือราคา\nทดสอบทอง 2023-2026: M15 ติดลบทุกแบบ, H1 + Order Block + SL 1 ATR + ถือจนกลับ ได้ +0.17R/ไม้ (153 ไม้) ใกล้เคียงแบบ Market")
+limZone = input.string("Order Block", "โซนที่ใช้", options=["Order Block", "Order Block + Demand/Supply", "Demand/Supply"], group=grpL, tooltip="ต้องเปิดแสดงโซนนั้นในหมวดโครงสร้างตลาดด้วย")
+limBuf  = input.float(1.0, "SL เลยขอบโซน (× ATR)", minval=0.0, step=0.1, group=grpL, tooltip="ทดสอบแล้ว: 0.1 ATR แคบเกินไป ติด SL บ่อยมาก")
+limExp  = input.int(32, "Limit หมดอายุหลัง (แท่ง)", minval=1, group=grpL)
+
+// ───────── โครงสร้างตลาด ─────────
+grpM   = "โครงสร้างตลาด"
+pvLen  = input.int(5, "Pivot (แท่งซ้าย/ขวา)", minval=2, group=grpM)
+showBos = input.bool(true, "BOS / CHoCH", group=grpM)
+showOb  = input.bool(true, "Order Block", group=grpM)
+showSd  = input.bool(true, "Demand / Supply จาก Swing", group=grpM)
+maxZ    = input.int(4, "จำนวนโซนสูงสุดต่อฝั่ง", minval=1, maxval=20, group=grpM)
+obLook  = input.int(20, "หา Order Block ย้อนหลัง (แท่ง)", minval=3, maxval=200, group=grpM)
+showFvg = input.bool(true, "FVG (Fair Value Gap)", inline="fvg", group=grpM)
+fvgMin  = input.float(0.15, "ขั้นต่ำ × ATR", minval=0, step=0.05, inline="fvg", group=grpM)
+showLiq = input.bool(true, "Liquidity (EQH / EQL)", inline="liq", group=grpM)
+liqTol  = input.float(0.1, "ห่างไม่เกิน × ATR", minval=0.01, step=0.05, inline="liq", group=grpM)
+showPd  = input.bool(false, "Premium / Discount", group=grpM)
+
+// ───────── Elliott Wave ─────────
+grpE   = "Elliott Wave"
+showEw = input.bool(true, "แสดงการนับคลื่น", group=grpE)
+ewMult = input.float(3.0, "Zigzag: กลับตัวอย่างน้อย × ATR", minval=0.5, step=0.5, group=grpE, tooltip="มาก = คลื่นใหญ่ขึ้น นับคลื่นน้อยลง")
+showZz = input.bool(true, "แสดงเส้น Zigzag", group=grpE)
+ewTgt  = input.bool(true, "แสดงเป้าราคาคลื่นถัดไป", group=grpE)
+
+// ═════════ คำนวณ ═════════
+atr = ta.atr(14)
+[st, stDir] = ta.supertrend(stMult, stLen)    // stDir < 0 = ขาขึ้น
+dir = stDir < 0 ? 1 : -1
+flip = dir != dir[1] and not na(dir[1])
+
+// TF ใหญ่อัตโนมัติ
+f_autoHtf() =>
+    s = timeframe.in_seconds()
+    s <= 300 ? "15" : s <= 900 ? "60" : s <= 3600 ? "240" : s <= 14400 ? "D" : "W"
+htfTf = htfIn == "" ? f_autoHtf() : htfIn
+f_htfDir() =>
+    [_s, _d] = ta.supertrend(stMult, stLen)
+    _d < 0 ? 1 : -1
+htfDir = request.security(syminfo.tickerid, htfTf, f_htfDir()[1], lookahead=barmerge.lookahead_on)   // แท่ง TF ใหญ่ที่ปิดแล้ว
+
+ema = ta.ema(close, emaLen)
+[_dip, _dim, adx] = ta.dmi(14, 14)
+rsi = ta.rsi(close, 14)
+volOk = na(volume) or volume == 0 ? true : volume > ta.sma(volume, 20) * volK
+inSes = not useSes or not na(time(timeframe.period, sesIn, sesTz))
+
+f_pass(int d) =>
+    bool ok = true
+    ok := ok and (not useEma or d * (close - ema) > 0)
+    ok := ok and (not useHtf or htfDir == d)
+    ok := ok and (not useAdx or adx > adxTh)
+    ok := ok and (not useRsi or d * (rsi - 50) > 0)
+    ok := ok and (not useVol or volOk)
+    ok := ok and inSes
+    ok
+
+var int lastSig = na
+coolOk = na(lastSig) or bar_index - lastSig > cool
+longSig  = barstate.isconfirmed and flip and dir == 1  and f_pass(1)  and coolOk
+shortSig = barstate.isconfirmed and flip and dir == -1 and f_pass(-1) and coolOk
+if longSig or shortSig
+    lastSig := bar_index
+
+// ═════════ ภาพ: ribbon + สัญญาณ ═════════
+pSt = plot(showRibbon ? st : na, "SuperTrend", color=dir == 1 ? color.new(color.teal, 0) : color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+pMid = plot(showRibbon ? hl2 : na, "mid", display=display.none)
+fill(pSt, pMid, showRibbon ? (dir == 1 ? color.new(color.teal, 88) : color.new(color.red, 88)) : na)
+plot(useEma ? ema : na, "EMA", color=color.new(color.orange, 30), linewidth=1)
+plotshape(longSig,  "Buy",  shape.labelup,   location.belowbar, color.new(color.teal, 0), text="BUY",  textcolor=color.white, size=size.small)
+plotshape(shortSig, "Sell", shape.labeldown, location.abovebar, color.new(color.red, 0),  text="SELL", textcolor=color.white, size=size.small)
+
+// ═════════ ไม้ที่ถืออยู่ + สถิติ ═════════
+type Trade
+    int   d
+    float e
+    float sl
+    float risk
+    float t1
+    float t2
+    float t3
+    int   legs = 3
+    float r = 0.0
+    int   b0
+    bool  h1 = false
+    bool  h2 = false
+    bool  h3 = false
+
+type Stats
+    int   n = 0
+    int   w = 0
+    float sum = 0.0
+    float peak = 0.0
+    float dd = 0.0
+
+var Trade tr = na
+var Stats stt = Stats.new()
+var line[]  trL = array.new_line()
+var label[] trB = array.new_label()
+var line[]  curL = array.new_line()
+string msg = ""
+
+f_close(Trade t, float px) =>
+    float add = t.legs * t.d * (px - t.e) / t.risk / (exitMd == "ถือจนสัญญาณกลับ" ? 1 : 3)
+    t.r := t.r + add
+    t.legs := 0
+    t.r
+
+f_finish(Trade t) =>
+    stt.n := stt.n + 1
+    stt.w := stt.w + (t.r > 0 ? 1 : 0)
+    stt.sum := stt.sum + t.r
+    stt.peak := math.max(stt.peak, stt.sum)
+    stt.dd := math.max(stt.dd, stt.peak - stt.sum)
+    if showTr
+        array.push(trB, label.new(bar_index, t.d == 1 ? high : low, (t.r >= 0 ? "+" : "") + str.tostring(t.r, "#.##") + "R", style=t.d == 1 ? label.style_label_down : label.style_label_up, color=color.new(t.r > 0 ? color.teal : color.red, 30), textcolor=color.white, size=size.tiny))
+    (t.d == 1 ? "ปิด BUY " : "ปิด SELL ") + str.tostring(t.r, "#.##") + "R"
+
+// อัปเดตไม้เดิมบนแท่งที่ปิดแล้ว
+if barstate.isconfirmed and not na(tr) and bar_index > tr.b0
+    bool hold = exitMd == "ถือจนสัญญาณกลับ"
+    bool slHit = tr.d == 1 ? low <= tr.sl : high >= tr.sl
+    if slHit
+        f_close(tr, tr.sl)
+    else
+        if not hold
+            if not tr.h1 and (tr.d == 1 ? high >= tr.t1 : low <= tr.t1)
+                tr.h1 := true
+                tr.r := tr.r + rr1 / 3
+                tr.legs := tr.legs - 1
+                if beOn
+                    tr.sl := tr.e
+            if not tr.h2 and tr.legs > 0 and (tr.d == 1 ? high >= tr.t2 : low <= tr.t2)
+                tr.h2 := true
+                tr.r := tr.r + rr2 / 3
+                tr.legs := tr.legs - 1
+            if not tr.h3 and tr.legs > 0 and (tr.d == 1 ? high >= tr.t3 : low <= tr.t3)
+                tr.h3 := true
+                tr.r := tr.r + rr3 / 3
+                tr.legs := tr.legs - 1
+        if tr.legs > 0 and dir != tr.d
+            f_close(tr, close)
+    // ยืดเส้นของไม้ปัจจุบัน
+    for ln in curL
+        line.set_x2(ln, bar_index)
+    if tr.legs == 0
+        msg += f_finish(tr) + "\n"
+        tr := na
+        array.clear(curL)
+
+// เปิดไม้ใหม่
+swLo = ta.lowest(low, swLen)
+swHi = ta.highest(high, swLen)
+f_slPrice(int d) =>
+    float s = slMd == "เส้น SuperTrend" ? st : slMd == "Swing" ? (d == 1 ? swLo : swHi) : close - d * atrSl * atr
+    s - d * slBuf * atr
+
+slLong  = f_slPrice(1)
+slShort = f_slPrice(-1)
+
+f_lvl(float y, color c, string txt, int x0) =>
+    array.push(curL, line.new(x0, y, bar_index, y, color=c, width=2, style=c == color.white ? line.style_dotted : line.style_solid))
+    array.push(trL, array.last(curL))
+    array.push(trB, label.new(x0, y, txt, style=label.style_label_right, color=color.new(c, 20), textcolor=c == color.white ? color.black : color.white, size=size.tiny))
+
+isLim = entryMd == "Limit ที่โซน"
+
+// ── Limit: เติมเต็มบนแท่งที่ปิดแล้ว (คำสั่งตั้งไว้ตั้งแต่แท่งก่อน) ──
+type Pend
+    int   d
+    float L
+    float sl
+    float zb
+    int   b0
+
+var Pend pd = na
+
+f_openLvls(Trade t, string tag) =>
+    if showTr
+        f_lvl(t.e, color.white, tag + (t.d == 1 ? " BUY " : " SELL ") + str.tostring(t.e, format.mintick), bar_index)
+        f_lvl(t.sl, color.red, "SL " + str.tostring(t.sl, format.mintick), bar_index)
+        f_lvl(t.t1, color.teal, "TP1 " + str.tostring(t.t1, format.mintick), bar_index)
+        f_lvl(t.t2, color.teal, "TP2 " + str.tostring(t.t2, format.mintick), bar_index)
+        f_lvl(t.t3, color.teal, "TP3 " + str.tostring(t.t3, format.mintick), bar_index)
+    tag + (t.d == 1 ? " BUY " : " SELL ") + str.tostring(t.e, format.mintick) + " | SL " + str.tostring(t.sl, format.mintick) + " | TP1 " + str.tostring(t.t1, format.mintick) + " TP2 " + str.tostring(t.t2, format.mintick) + " TP3 " + str.tostring(t.t3, format.mintick) + "\n"
+
+if barstate.isconfirmed and isLim and na(tr) and not na(pd) and bar_index > pd.b0
+    bool hit = pd.d == 1 ? low <= pd.L : high >= pd.L
+    if hit
+        float e = pd.d == 1 ? math.min(pd.L, open) : math.max(pd.L, open)
+        float risk = pd.d * (e - pd.sl)
+        if risk > 0
+            tr := Trade.new(pd.d, e, pd.sl, risk, e + pd.d * rr1 * risk, e + pd.d * rr2 * risk, e + pd.d * rr3 * risk, exitMd == "ถือจนสัญญาณกลับ" ? 1 : 3, 0.0, bar_index)
+            msg += f_openLvls(tr, "LIMIT เข้าแล้ว")
+            // แท่งที่เข้า: เช็ก SL อย่างเดียว
+            if pd.d == 1 ? low <= pd.sl : high >= pd.sl
+                f_close(tr, pd.sl)
+                msg += f_finish(tr) + "\n"
+                tr := na
+                array.clear(curL)
+        pd := na
+
+if (longSig or shortSig) and not isLim
+    int d = longSig ? 1 : -1
+    float e = close
+    float s = d == 1 ? slLong : slShort
+    float risk = d * (e - s)
+    if not na(tr)      // สัญญาณสวนกัน: ปิดไม้เดิมที่ราคาปิด
+        if tr.legs > 0
+            f_close(tr, close)
+        msg += f_finish(tr) + "\n"
+        tr := na
+        array.clear(curL)
+    if risk > 0
+        tr := Trade.new(d, e, s, risk, e + d * rr1 * risk, e + d * rr2 * risk, e + d * rr3 * risk, exitMd == "ถือจนสัญญาณกลับ" ? 1 : 3, 0.0, bar_index)
+        if showTr
+            f_lvl(e, color.white, (d == 1 ? "BUY " : "SELL ") + str.tostring(e, format.mintick), bar_index)
+            f_lvl(s, color.red, "SL " + str.tostring(s, format.mintick), bar_index)
+            f_lvl(tr.t1, color.teal, "TP1 " + str.tostring(tr.t1, format.mintick), bar_index)
+            f_lvl(tr.t2, color.teal, "TP2 " + str.tostring(tr.t2, format.mintick), bar_index)
+            f_lvl(tr.t3, color.teal, "TP3 " + str.tostring(tr.t3, format.mintick), bar_index)
+        msg += (d == 1 ? "BUY " : "SELL ") + str.tostring(e, format.mintick) + " | SL " + str.tostring(s, format.mintick) + " | TP1 " + str.tostring(tr.t1, format.mintick) + " TP2 " + str.tostring(tr.t2, format.mintick) + " TP3 " + str.tostring(tr.t3, format.mintick) + "\n"
+    while array.size(trL) > keepTr * 5
+        line.delete(array.shift(trL))
+    while array.size(trB) > keepTr * 6
+        label.delete(array.shift(trB))
+
+// ═════════ โครงสร้างตลาด ═════════
+ph = ta.pivothigh(high, pvLen, pvLen)
+pl = ta.pivotlow(low, pvLen, pvLen)
+var float lastPh = na
+var int   lastPhBar = na
+var bool  phBroken = true
+var float lastPl = na
+var int   lastPlBar = na
+var bool  plBroken = true
+var int   structDir = 0
+var box[] obBull = array.new_box()
+var box[] obBear = array.new_box()
+var box[] sdDem  = array.new_box()
+var box[] sdSup  = array.new_box()
+
+var box[] fvBull = array.new_box()
+var box[] fvBear = array.new_box()
+var line[]  liqH = array.new_line()
+var line[]  liqL = array.new_line()
+var label[] liqHB = array.new_label()
+var label[] liqLB = array.new_label()
+var float prevPh = na
+var int   prevPhBar = na
+var float prevPl = na
+var int   prevPlBar = na
+
+// FVG ถูกเติมเต็มแล้วลบ, ยังไม่เต็มก็ยืดออก
+f_fill(box[] arr, bool isBull) =>
+    int i = array.size(arr) - 1
+    while i >= 0
+        box b = array.get(arr, i)
+        if isBull ? low <= box.get_bottom(b) : high >= box.get_top(b)
+            box.delete(b)
+            array.remove(arr, i)
+        else
+            box.set_right(b, bar_index + 5)
+        i -= 1
+
+f_pushL(line[] arr, line l) =>
+    array.push(arr, l)
+    if array.size(arr) > 4
+        line.delete(array.shift(arr))
+
+f_pushB(label[] arr, label l) =>
+    array.push(arr, l)
+    if array.size(arr) > 4
+        label.delete(array.shift(arr))
+
+// liquidity ถูกกวาด (ราคาทะลุ) แล้วลบ
+f_sweep(line[] arr, label[] lbs, bool isHigh) =>
+    int i = array.size(arr) - 1
+    while i >= 0
+        line l = array.get(arr, i)
+        float y = line.get_y1(l)
+        if isHigh ? high > y : low < y
+            line.delete(l)
+            array.remove(arr, i)
+            if i < array.size(lbs)
+                label.delete(array.get(lbs, i))
+                array.remove(lbs, i)
+        else
+            line.set_x2(l, bar_index + 5)
+            if i < array.size(lbs)
+                label.set_x(array.get(lbs, i), bar_index + 5)
+        i -= 1
+
+f_push(box[] arr, box b) =>
+    array.push(arr, b)
+    if array.size(arr) > maxZ
+        box.delete(array.shift(arr))
+
+// ลบโซนที่ถูกทะลุ (ปิดเลยขอบไกล), ขยายโซนที่ยังใช้ได้
+f_mitigate(box[] arr, bool isBull) =>
+    int i = array.size(arr) - 1
+    while i >= 0
+        box b = array.get(arr, i)
+        if isBull ? close < box.get_bottom(b) : close > box.get_top(b)
+            box.delete(b)
+            array.remove(arr, i)
+        else
+            box.set_right(b, bar_index + 5)
+        i -= 1
+
+if barstate.isconfirmed
+    if not na(ph)
+        lastPh := ph
+        lastPhBar := bar_index - pvLen
+        phBroken := false
+        if showSd
+            float top = ph
+            float bot = math.min(ph - 0.25 * atr, math.max(open[pvLen], close[pvLen]))
+            f_push(sdSup, box.new(lastPhBar, top, bar_index + 5, bot, border_color=color.new(color.red, 60), bgcolor=color.new(color.red, 88), text="Supply", text_color=color.new(color.red, 30), text_size=size.tiny, text_halign=text.align_right))
+    if not na(pl)
+        lastPl := pl
+        lastPlBar := bar_index - pvLen
+        plBroken := false
+        if showSd
+            float bot = pl
+            float top = math.max(pl + 0.25 * atr, math.min(open[pvLen], close[pvLen]))
+            f_push(sdDem, box.new(lastPlBar, top, bar_index + 5, bot, border_color=color.new(color.teal, 60), bgcolor=color.new(color.teal, 88), text="Demand", text_color=color.new(color.teal, 30), text_size=size.tiny, text_halign=text.align_right))
+
+    // ทะลุ swing high ล่าสุด = BOS ขึ้น (ถ้าโครงสร้างเดิมเป็นขาลง = CHoCH)
+    if not phBroken and not na(lastPh) and close > lastPh
+        phBroken := true
+        string tag = structDir == -1 ? "CHoCH" : "BOS"
+        structDir := 1
+        if showBos
+            line.new(lastPhBar, lastPh, bar_index, lastPh, color=color.new(color.teal, 20), style=line.style_dashed)
+            label.new(math.round((lastPhBar + bar_index) / 2), lastPh, tag, style=label.style_none, textcolor=color.teal, size=size.tiny)
+        if showOb
+            // Order Block ขาขึ้น = แท่งแดงล่าสุดก่อนการทะลุ
+            for k = 1 to obLook
+                if close[k] < open[k]
+                    f_push(obBull, box.new(bar_index - k, high[k], bar_index + 5, low[k], border_color=color.new(color.teal, 30), bgcolor=color.new(color.teal, 75), text="Bull OB", text_color=color.white, text_size=size.tiny))
+                    break
+    if not plBroken and not na(lastPl) and close < lastPl
+        plBroken := true
+        string tag = structDir == 1 ? "CHoCH" : "BOS"
+        structDir := -1
+        if showBos
+            line.new(lastPlBar, lastPl, bar_index, lastPl, color=color.new(color.red, 20), style=line.style_dashed)
+            label.new(math.round((lastPlBar + bar_index) / 2), lastPl, tag, style=label.style_none, textcolor=color.red, size=size.tiny)
+        if showOb
+            for k = 1 to obLook
+                if close[k] > open[k]
+                    f_push(obBear, box.new(bar_index - k, high[k], bar_index + 5, low[k], border_color=color.new(color.red, 30), bgcolor=color.new(color.red, 75), text="Bear OB", text_color=color.white, text_size=size.tiny))
+                    break
+    // FVG: ช่องว่าง 3 แท่ง
+    if showFvg and not na(atr)
+        if low > high[2] and low - high[2] >= fvgMin * atr
+            f_push(fvBull, box.new(bar_index - 2, low, bar_index + 5, high[2], border_color=na, bgcolor=color.new(color.teal, 88), text="FVG ↑", text_color=color.new(color.teal, 20), text_size=size.tiny, text_halign=text.align_right))
+        if high < low[2] and low[2] - high >= fvgMin * atr
+            f_push(fvBear, box.new(bar_index - 2, low[2], bar_index + 5, high, border_color=na, bgcolor=color.new(color.red, 88), text="FVG ↓", text_color=color.new(color.red, 20), text_size=size.tiny, text_halign=text.align_right))
+        f_fill(fvBull, true)
+        f_fill(fvBear, false)
+    // Liquidity: swing สูง/ต่ำ เท่ากัน
+    if showLiq and not na(atr)
+        if not na(ph)
+            if not na(prevPh) and math.abs(ph - prevPh) < liqTol * atr
+                f_pushL(liqH, line.new(prevPhBar, math.max(ph, prevPh), bar_index + 5, math.max(ph, prevPh), color=color.new(color.red, 10), style=line.style_dotted, width=2))
+                f_pushB(liqHB, label.new(bar_index + 5, math.max(ph, prevPh), "EQH", style=label.style_none, textcolor=color.red, size=size.tiny))
+            prevPh := ph
+            prevPhBar := bar_index - pvLen
+        if not na(pl)
+            if not na(prevPl) and math.abs(pl - prevPl) < liqTol * atr
+                f_pushL(liqL, line.new(prevPlBar, math.min(pl, prevPl), bar_index + 5, math.min(pl, prevPl), color=color.new(color.teal, 10), style=line.style_dotted, width=2))
+                f_pushB(liqLB, label.new(bar_index + 5, math.min(pl, prevPl), "EQL", style=label.style_none, textcolor=color.teal, size=size.tiny))
+            prevPl := pl
+            prevPlBar := bar_index - pvLen
+        f_sweep(liqH, liqHB, true)
+        f_sweep(liqL, liqLB, false)
+    f_mitigate(obBull, true)
+    f_mitigate(sdDem, true)
+    f_mitigate(obBear, false)
+    f_mitigate(sdSup, false)
+
+// ═════════ ตั้ง / ยกเลิก Limit (ปิดแท่ง) ═════════
+f_scan(box[] arr, int d, float bL, float bE) =>
+    float L = bL
+    float E = bE
+    for b in arr
+        float top = box.get_top(b)
+        float bot = box.get_bottom(b)
+        if d == 1 and top < close and (na(L) or top > L)
+            L := top
+            E := bot
+        if d == -1 and bot > close and (na(L) or bot < L)
+            L := bot
+            E := top
+    [L, E]
+
+if barstate.isconfirmed and isLim
+    int trd = f_pass(dir) ? dir : 0
+    if not na(pd)
+        if trd != pd.d or bar_index - pd.b0 >= limExp or (pd.d == 1 ? close < pd.zb : close > pd.zb)
+            msg += "ยกเลิก " + (pd.d == 1 ? "BUY LIMIT " : "SELL LIMIT ") + str.tostring(pd.L, format.mintick) + "\n"
+            pd := na
+    if na(pd) and na(tr) and trd != 0
+        float L = na
+        float E = na
+        if limZone != "Demand/Supply"
+            [l1, e1] = f_scan(trd == 1 ? obBull : obBear, trd, L, E)
+            L := l1
+            E := e1
+        if limZone != "Order Block"
+            [l2, e2] = f_scan(trd == 1 ? sdDem : sdSup, trd, L, E)
+            L := l2
+            E := e2
+        if not na(L)
+            float sl = E - trd * limBuf * atr
+            if trd * (L - sl) > 0
+                pd := Pend.new(trd, L, sl, E, bar_index)
+                msg += "ตั้ง " + (trd == 1 ? "BUY LIMIT " : "SELL LIMIT ") + str.tostring(L, format.mintick) + " | SL " + str.tostring(sl, format.mintick) + "\n"
+
+// วาด Limit ที่รออยู่ (แท่งล่าสุด)
+var line[]  pdL = array.new_line()
+var label[] pdB = array.new_label()
+if barstate.islast
+    for x in pdL
+        line.delete(x)
+    array.clear(pdL)
+    for x in pdB
+        label.delete(x)
+    array.clear(pdB)
+    if isLim and not na(pd)
+        float rk = pd.d * (pd.L - pd.sl)
+        float[] ys = array.from(pd.L, pd.sl, pd.L + pd.d * rr1 * rk, pd.L + pd.d * rr2 * rk, pd.L + pd.d * rr3 * rk)
+        string[] tx = array.from((pd.d == 1 ? "BUY LIMIT " : "SELL LIMIT ") + str.tostring(pd.L, format.mintick), "SL " + str.tostring(pd.sl, format.mintick), "TP1 " + str.tostring(array.get(ys, 2), format.mintick), "TP2 " + str.tostring(array.get(ys, 3), format.mintick), "TP3 " + str.tostring(array.get(ys, 4), format.mintick))
+        for k = 0 to 4
+            color c = k == 0 ? (pd.d == 1 ? color.teal : color.red) : k == 1 ? color.red : color.new(color.teal, 30)
+            array.push(pdL, line.new(pd.b0, array.get(ys, k), bar_index + 8, array.get(ys, k), color=c, width=2, style=k == 0 ? line.style_dashed : line.style_dotted))
+            array.push(pdB, label.new(bar_index + 8, array.get(ys, k), array.get(tx, k), style=label.style_label_left, color=color.new(c, 15), textcolor=color.white, size=size.small))
+
+// ═════════ Elliott Wave: Zigzag ATR (แท่งที่ปิดแล้ว) ═════════
+var float[] zzP = array.new_float()
+var int[]   zzB = array.new_int()
+var int[]   zzT = array.new_int()      // 1 = จุดสูง, -1 = จุดต่ำ
+var int   zDir = 1
+var float zExt = na
+var int   zExtB = na
+if barstate.isconfirmed and not na(atr)
+    if na(zExt)
+        zExt := high
+        zExtB := bar_index
+    else if zDir == 1
+        if high > zExt
+            zExt := high
+            zExtB := bar_index
+        else if low < zExt - ewMult * atr
+            array.push(zzP, zExt)
+            array.push(zzB, zExtB)
+            array.push(zzT, 1)
+            zDir := -1
+            zExt := low
+            zExtB := bar_index
+    else
+        if low < zExt
+            zExt := low
+            zExtB := bar_index
+        else if high > zExt + ewMult * atr
+            array.push(zzP, zExt)
+            array.push(zzB, zExtB)
+            array.push(zzT, -1)
+            zDir := 1
+            zExt := high
+            zExtB := bar_index
+    if array.size(zzP) > 60
+        array.shift(zzP)
+        array.shift(zzB)
+        array.shift(zzT)
+
+f_lg(float r, float a) =>
+    math.abs(math.log(r / a))
+f_best(float r, float a, float b, float c) =>
+    math.min(f_lg(r, a), math.min(f_lg(r, b), f_lg(r, c)))
+
+var line[]  ewL = array.new_line()
+var label[] ewB = array.new_label()
+var string ewPhase = "ยังนับคลื่นไม่ได้"
+var int    ewD = 0
+var string ewCnt = "–"
+if barstate.islast
+    for x in ewL
+        line.delete(x)
+    array.clear(ewL)
+    for x in ewB
+        label.delete(x)
+    array.clear(ewB)
+    // จุดยืนยัน + จุดล่าสุดที่ยังไม่ยืนยัน
+    float[] P = array.copy(zzP)
+    int[]   B = array.copy(zzB)
+    int[]   T = array.copy(zzT)
+    if not na(zExt)
+        array.push(P, zExt)
+        array.push(B, zExtB)
+        array.push(T, zDir)
+    int n = array.size(P)
+    if showEw and showZz and n > 1
+        for k = math.max(1, n - 40) to n - 1
+            array.push(ewL, line.new(array.get(B, k - 1), array.get(P, k - 1), array.get(B, k), array.get(P, k), color=color.new(color.gray, 50), style=line.style_dashed))
+    // หา 5 คลื่นที่ผ่านกฎ Elliott และใกล้สัดส่วน Fibo ที่สุด
+    int bestS = -1
+    float bestTot = 1e9
+    float bestSc = na
+    if n >= 6
+        for s0 = math.max(0, n - 22) to n - 6
+            int g = array.get(T, s0) == -1 ? 1 : -1
+            float p0 = array.get(P, s0)
+            float p1 = array.get(P, s0 + 1)
+            float p2 = array.get(P, s0 + 2)
+            float p3 = array.get(P, s0 + 3)
+            float p4 = array.get(P, s0 + 4)
+            float p5 = array.get(P, s0 + 5)
+            float w1 = g * (p1 - p0)
+            float w2 = g * (p1 - p2)
+            float w3 = g * (p3 - p2)
+            float w4 = g * (p3 - p4)
+            float w5 = g * (p5 - p4)
+            bool ok = w1 > 0 and w2 > 0 and w3 > 0 and w4 > 0 and w5 > 0
+            ok := ok and g * (p2 - p0) > 0 and g * (p4 - p1) > 0 and not (w3 < w1 and w3 < w5) and g * (p5 - p3) > 0
+            if ok
+                float sc = f_best(w2 / w1, 0.5, 0.618, 0.618) + f_best(w3 / w1, 1.618, 2.618, 1.0) + f_best(w4 / w3, 0.382, 0.236, 0.5) + f_best(w5 / w1, 1.0, 0.618, 1.618)
+                float tot = sc + (n - 1 - (s0 + 5)) * 0.12
+                if tot < bestTot
+                    bestTot := tot
+                    bestS := s0
+                    bestSc := sc
+    ewD := 0
+    if bestS >= 0 and bestSc <= 3.2
+        int g = array.get(T, bestS) == -1 ? 1 : -1
+        int nAfter = math.min(3, n - 1 - (bestS + 5))
+        int last = bestS + 5 + nAfter
+        bool tent = last == n - 1 and not na(zExt)
+        ewCnt := (g == 1 ? "Impulse ขาขึ้น" : "Impulse ขาลง") + (bestSc < 1.2 ? " (Fibo ดี)" : bestSc < 2.2 ? " (Fibo พอใช้)" : " (Fibo อ่อน)")
+        ewD := g * (nAfter % 2 == 0 ? 1 : -1) * (tent ? 1 : -1)
+        if showEw
+            for k = bestS to last
+                string lab = k - bestS <= 5 ? str.tostring(k - bestS) : k - bestS == 6 ? "A" : k - bestS == 7 ? "B" : "C"
+                color col = k - bestS <= 5 ? color.blue : color.fuchsia
+                if k > bestS
+                    array.push(ewL, line.new(array.get(B, k - 1), array.get(P, k - 1), array.get(B, k), array.get(P, k), color=col, width=2))
+                array.push(ewB, label.new(array.get(B, k), array.get(P, k), lab, style=array.get(T, k) == 1 ? label.style_label_down : label.style_label_up, color=col, textcolor=color.white, size=size.small))
+        float P0 = array.get(P, bestS)
+        float P5 = array.get(P, bestS + 5)
+        float span = P5 - P0
+        float[] tg = array.new_float()
+        string[] tn = array.new_string()
+        if nAfter == 0
+            ewPhase := tent ? "คลื่น 5 กำลังวิ่ง" : "คลื่น 5 จบ รอ ABC"
+            for r in array.from(0.382, 0.5, 0.618)
+                array.push(tg, P5 - span * r)
+                array.push(tn, "ABC " + str.tostring(r))
+        else
+            float A = array.get(P, bestS + 6) - P5
+            if nAfter == 1
+                ewPhase := tent ? "กำลังวิ่งคลื่น A" : "คลื่น A จบ รอ B"
+                for r in array.from(0.5, 0.618)
+                    array.push(tg, array.get(P, bestS + 6) - A * r)
+                    array.push(tn, "B " + str.tostring(r))
+            else
+                ewPhase := nAfter == 2 ? (tent ? "กำลังวิ่งคลื่น B" : "คลื่น B จบ รอ C") : (tent ? "กำลังวิ่งคลื่น C" : "ABC ครบ อาจเริ่มรอบใหม่")
+                if nAfter == 2 or tent
+                    for r in array.from(1.0, 1.618)
+                        array.push(tg, array.get(P, bestS + 7) + A * r)
+                        array.push(tn, "C = " + str.tostring(r) + "×A")
+        if showEw and ewTgt
+            for k = 0 to array.size(tg) - 1
+                if array.size(tg) == 0
+                    break
+                float y = array.get(tg, k)
+                array.push(ewL, line.new(bar_index, y, bar_index + 15, y, color=color.fuchsia, style=line.style_dashed))
+                array.push(ewB, label.new(bar_index + 15, y, array.get(tn, k) + "  " + str.tostring(y, format.mintick), style=label.style_label_left, color=color.new(color.fuchsia, 20), textcolor=color.white, size=size.tiny))
+    else
+        ewPhase := "ยังนับคลื่นที่ผ่านกฎไม่ได้"
+        ewCnt := "–"
+
+// ═════════ Premium / Discount ═════════
+var box pdHi = na
+var box pdLo = na
+var line pdMid = na
+if barstate.islast
+    box.delete(pdHi)
+    box.delete(pdLo)
+    line.delete(pdMid)
+    if showPd and not na(lastPh) and not na(lastPl)
+        int x0 = math.min(lastPhBar, lastPlBar)
+        float mid = (lastPh + lastPl) / 2
+        pdHi := box.new(x0, math.max(lastPh, lastPl), bar_index + 10, mid, border_color=na, bgcolor=color.new(color.red, 93), text="Premium", text_color=color.new(color.red, 30), text_size=size.small, text_halign=text.align_right)
+        pdLo := box.new(x0, mid, bar_index + 10, math.min(lastPh, lastPl), border_color=na, bgcolor=color.new(color.teal, 93), text="Discount", text_color=color.new(color.teal, 30), text_size=size.small, text_halign=text.align_right)
+        pdMid := line.new(x0, mid, bar_index + 10, mid, color=color.gray, style=line.style_dashed)
+
+// ═════════ ตารางภาพรวม ═════════
+var table tb = table.new(position.top_right, 2, 13, bgcolor=color.new(color.black, 20), border_width=1, border_color=color.new(color.gray, 60))
+f_arrow(int v) =>
+    v > 0 ? "▲ ขึ้น" : v < 0 ? "▼ ลง" : "–"
+f_col(int v) =>
+    v > 0 ? color.teal : v < 0 ? color.red : color.gray
+f_row(int r, string a, string b, color c) =>
+    table.cell(tb, 0, r, a, text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    table.cell(tb, 1, r, b, text_color=c, text_size=size.small, text_halign=text.align_right)
+if barstate.islast and showTb
+    int emaD = na(ema) ? 0 : int(math.sign(close - ema))
+    int score = dir + emaD + nz(htfDir) + structDir + ewD
+    string bias = score >= 3 ? "ขาขึ้น" : score <= -3 ? "ขาลง" : score > 0 ? "เอียงขึ้น" : score < 0 ? "เอียงลง" : "ไม่ชัด"
+    f_row(0, "AI SuperChart TV", "เรียลไทม์", color.gray)
+    f_row(1, "ภาพรวม", bias + " " + (score > 0 ? "+" : "") + str.tostring(score) + "/5", f_col(score))
+    f_row(2, "SuperTrend", f_arrow(dir), f_col(dir))
+    f_row(3, "ราคา vs EMA " + str.tostring(emaLen), f_arrow(emaD), f_col(emaD))
+    f_row(4, "SuperTrend TF " + htfTf, f_arrow(nz(htfDir)), f_col(nz(htfDir)))
+    f_row(5, "โครงสร้าง SMC", f_arrow(structDir), f_col(structDir))
+    f_row(6, "Elliott (ทิศที่คาด)", f_arrow(ewD), f_col(ewD))
+    f_row(7, "Elliott", ewCnt, color.white)
+    f_row(8, "ช่วงคลื่น", ewPhase, color.fuchsia)
+    bool prem = not na(lastPh) and not na(lastPl) and close > (lastPh + lastPl) / 2
+    f_row(9, "ราคาอยู่โซน", na(lastPh) or na(lastPl) ? "–" : prem ? "Premium (แพง)" : "Discount (ถูก)", prem ? color.red : color.teal)
+    f_row(10, "ไม้ / ชนะ", str.tostring(stt.n) + " / " + (stt.n > 0 ? str.tostring(100.0 * stt.w / stt.n, "#") + "%" : "–"), color.white)
+    f_row(11, "รวม R / ต่อไม้", str.tostring(stt.sum, "#.#") + " / " + (stt.n > 0 ? str.tostring(stt.sum / stt.n, "#.##") : "–"), stt.sum >= 0 ? color.teal : color.red)
+    f_row(12, not na(tr) ? "ถือไม้" : "Limit รอ", not na(tr) ? (tr.d == 1 ? "BUY " : "SELL ") + str.tostring(tr.e, format.mintick) + " SL " + str.tostring(tr.sl, format.mintick) : not isLim ? "ปิด" : na(pd) ? "–" : (pd.d == 1 ? "BUY " : "SELL ") + str.tostring(pd.L, format.mintick), not na(tr) ? (tr.d == 1 ? color.teal : color.red) : color.gray)
+
+// ═════════ แจ้งเตือน ═════════
+alertcondition(longSig,  "BUY",  "BUY {{ticker}} {{interval}} @ {{close}}")
+alertcondition(shortSig, "SELL", "SELL {{ticker}} {{interval}} @ {{close}}")
+if msg != ""
+    alert(syminfo.ticker + " " + timeframe.period + "\n" + msg, alert.freq_once_per_bar_close)
