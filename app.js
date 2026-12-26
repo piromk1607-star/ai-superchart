@@ -14,6 +14,12 @@ const STRATS = [
   ['OTE', 'SMC: Fibo OTE Limit (0.618, TP −0.27)'],
 ];
 const LAYERS = [['st', 'SuperTrend'], ['ema', 'EMA 200'], ['sma', 'SMA 20/55'], ['env', 'Envelope'], ['swing', 'HH / HL / LH / LL'], ['bos', 'BOS / CHoCH'], ['ob', 'Order Block'], ['fvg', 'FVG'], ['liq', 'Liquidity'], ['fib', 'Fibo OTE'], ['pd', 'Premium / Discount'], ['ew', 'Elliott Wave'], ['trades', 'ไม้ย้อนหลัง'], ['vol', 'Volume']];
+const PRESETS = [
+  ['พื้นฐาน', ['st', 'ema', 'bos', 'ob', 'trades', 'vol']],
+  ['SMC', ['swing', 'bos', 'ob', 'fvg', 'liq', 'fib', 'trades', 'vol']],
+  ['Elliott', ['ema', 'ew', 'trades', 'vol']],
+  ['ทั้งหมด', LAYERS.map(x => x[0])],
+];
 const DEF = { stLen: 10, stMult: 3, useEma: true, useHtf: true, pv: 5, obBuf: 1, zz: 3, env: 0, envTrend: true };
 
 let S = { sym: 'XAUUSD', tf: '1h', strat: 'ST', layers: { st: true, ema: true, sma: false, env: false, swing: true, fib: true, vol: true, bos: true, ob: true, fvg: true, liq: true, pd: false, ew: true, trades: true } };
@@ -48,12 +54,14 @@ function buildControls() {
   $('sym').value = S.sym;
   if (!isLive() && S.sym !== 'CSV' && tfSec() < 900) S.tf = '15m';
   $('tfs').innerHTML = TFS.filter(x => isLive() || S.sym === 'CSV' || x[2] >= 900).map(([k, n]) => `<button type="button" data-tf="${k}" class="${k === S.tf ? 'on' : ''}">${n}</button>`).join('');
+  $('presets').innerHTML = '<span class="mu">ชุดมุมมอง:</span>' + PRESETS.map(([n], k) => `<button type="button" data-p="${k}">${n}</button>`).join('');
   $('chips').innerHTML = LAYERS.map(([k, n]) => `<button type="button" data-l="${k}" class="${S.layers[k] ? 'on' : ''}" aria-pressed="${!!S.layers[k]}">${n}</button>`).join('');
   $('strat').innerHTML = STRATS.map(([k, n]) => `<option value="${k}">${n}</option>`).join(''); $('strat').value = S.strat;
 }
 $('sym').addEventListener('change', e => { S.sym = e.target.value; save(); buildControls(); load(); });
 $('tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.tf = b.dataset.tf; save(); buildControls(); load(); });
 $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.layers[b.dataset.l] = !S.layers[b.dataset.l]; b.classList.toggle('on'); b.setAttribute('aria-pressed', S.layers[b.dataset.l]); save(); overlays(); });
+$('presets').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const on = PRESETS[+b.dataset.p][1]; for (const [k] of LAYERS) S.layers[k] = on.includes(k); save(); buildControls(); overlays(); });
 $('strat').addEventListener('change', e => { S.strat = e.target.value; save(); overlays(); panels(); });
 
 // ───────── data ─────────

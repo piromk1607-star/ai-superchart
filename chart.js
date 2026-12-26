@@ -76,14 +76,14 @@ class Chart {
     c.textAlign = 'center'; const every = Math.max(1, Math.round(90 / this.barW));
     for (let i = i0 - (i0 % every); i <= i1; i += every) { if (i < 0) continue; const x = this.x(i); c.beginPath(); c.moveTo(x, 0); c.lineTo(x, PH); c.stroke(); c.fillText(this.opt.fmtTime(d.t[i], true), x, PH + 12); }
     c.save(); c.beginPath(); c.rect(0, 0, PW, PH); c.clip();
-    const L = this.layers;
+    const L = this.layers, tags = [];
     // boxes behind candles
     for (const b of L.boxes || []) {
       if (b.i1 < i0 || b.i0 > i1 + this.future) continue;
       const x0 = this.x(b.i0) - this.barW / 2, x1 = this.x(b.i1) + this.barW / 2, y0 = this.y(b.top), y1 = this.y(b.bot);
       c.fillStyle = b.fill; c.fillRect(x0, y0, x1 - x0, y1 - y0);
       if (b.stroke) { c.strokeStyle = b.stroke; c.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0); }
-      if (b.text && x1 - x0 > 40) { c.fillStyle = b.textColor || ink; c.textAlign = 'right'; c.font = '10px Inter, system-ui, sans-serif'; c.fillText(b.text, Math.min(x1, PW) - 4, (y0 + y1) / 2); }
+      if (b.text && x1 - x0 > 40) tags.push({ x: Math.min(x1, PW) - 4, y: (y0 + y1) / 2, text: b.text, color: b.textColor || ink, align: 'right' });
     }
     // series lines
     for (const s of L.lines || []) {
@@ -119,7 +119,7 @@ class Chart {
     for (const h of L.hlines || []) {
       const x0 = this.x(h.i0), x1 = this.x(h.i1 ?? (n - 1 + this.future)), y = Math.round(this.y(h.p)) + 0.5;
       c.strokeStyle = h.color; c.lineWidth = h.width || 1.2; c.setLineDash(h.dash || []); c.beginPath(); c.moveTo(x0, y); c.lineTo(x1, y); c.stroke(); c.setLineDash([]);
-      if (h.text) { c.font = '10px Inter, system-ui, sans-serif'; c.fillStyle = h.color; c.textAlign = h.align || 'right'; c.fillText(h.text, h.align === 'left' ? x0 + 3 : Math.min(x1, PW) - 3, y - 7); }
+      if (h.text) tags.push({ x: h.align === 'left' ? x0 + 3 : Math.min(x1, PW) - 3, y: y - 7, text: h.text, color: h.color, align: h.align || 'right' });
     }
     // text labels
     for (const t of L.labels || []) {
@@ -128,6 +128,21 @@ class Chart {
       if (t.bg) { const w = c.measureText(t.text).width + 8; c.fillStyle = t.bg; roundRect(c, x - w / 2, y - 8, w, 16, 3); c.fill(); c.fillStyle = t.fg || '#fff'; }
       else c.fillStyle = t.color || ink;
       c.fillText(t.text, x, y);
+    }
+    // zone / level names: spread them apart vertically so they never overlap
+    c.font = '10px Inter, system-ui, sans-serif';
+    const groups = new Map();
+    for (const t of tags) { if (t.y < -6 || t.y > PH + 6) continue; const k = t.align + Math.round(t.x / 60); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+    for (const g of groups.values()) {
+      g.sort((a, b) => a.y - b.y);
+      for (let k = 1; k < g.length; k++) if (g[k].y < g[k - 1].y + 12) g[k].y = g[k - 1].y + 12;
+      const over = g.length ? g[g.length - 1].y - (PH - 6) : 0;
+      if (over > 0) for (let k = g.length - 1; k >= 0; k--) { g[k].y -= over; if (k && g[k - 1].y > g[k].y - 12) g[k - 1].y = g[k].y - 12; }
+      for (const t of g) {
+        const w = c.measureText(t.text).width, x = t.align === 'right' ? t.x - w : t.x;
+        c.fillStyle = resolveColor('--panel', 0.78); c.fillRect(x - 2, t.y - 6, w + 4, 12);
+        c.fillStyle = t.color; c.textAlign = t.align; c.fillText(t.text, t.x, t.y);
+      }
     }
     c.restore();
     // last price tag

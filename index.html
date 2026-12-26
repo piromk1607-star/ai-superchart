@@ -36,6 +36,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;padding:12p
 #legend b{color:var(--ink);font-weight:600}
 #chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #chips button{min-height:36px;padding:4px 10px;font-size:13px}
+#presets button{min-height:36px;padding:4px 12px;font-size:13px}
 aside{display:grid;gap:12px;align-content:start}
 .big{font:700 34px/1.05 "Inter Tight","Noto Sans Thai",sans-serif;margin:2px 0 6px}
 .up{color:var(--up)}.dn{color:var(--dn)}.mu{color:var(--mute)}
@@ -78,6 +79,7 @@ pre,.scroll{overflow-x:auto}
 <main>
   <div>
     <div class="card" id="chartWrap"><div id="legend"></div><div id="chart"></div><div id="tip" role="status" hidden></div></div>
+    <div id="presets" class="row" style="margin-top:8px;font-size:13px"></div>
     <div id="chips"></div>
     <p class="note">แตะโซน เส้น หรือป้ายบนกราฟเพื่อดูคำอธิบาย · ลากเพื่อเลื่อน, หมุนล้อเมาส์หรือหุบนิ้วเพื่อซูม, ดับเบิลคลิกเพื่อกลับมาแท่งล่าสุด โหมด Live (Binance) ใช้ได้เมื่อเปิดหน้านี้จากเว็บที่โฮสต์เอง ในหน้า Claude จะแสดงข้อมูลย้อนหลัง</p>
   </div>
