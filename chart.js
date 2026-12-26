@@ -73,8 +73,20 @@ class Chart {
     c.strokeStyle = grid; c.lineWidth = 1; c.fillStyle = mute; c.textAlign = 'left';
     for (let p = Math.ceil(this.lo / step) * step; p < this.hi; p += step) { const y = Math.round(this.y(p)) + 0.5; c.beginPath(); c.moveTo(0, y); c.lineTo(PW, y); c.stroke(); c.fillText(p.toFixed(dg), PW + 6, y); }
     // time axis
-    c.textAlign = 'center'; const every = Math.max(1, Math.round(90 / this.barW));
-    for (let i = i0 - (i0 % every); i <= i1; i += every) { if (i < 0) continue; const x = this.x(i); c.beginPath(); c.moveTo(x, 0); c.lineTo(x, PH); c.stroke(); c.fillText(this.opt.fmtTime(d.t[i], true), x, PH + 12); }
+    // grid at round clock times (Bangkok, UTC+7): pick the smallest step that leaves ~90px between labels
+    c.textAlign = 'center';
+    const bar = n > 1 ? Math.max(60, Math.min(...[1, 2, 3].map(k => d.t[n - k] - d.t[n - k - 1] || 1e9))) : 3600, TZ = 7 * 3600;
+    const tsteps = [900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800, 1209600, 2592000, 7776000, 31536000];
+    const tstep = tsteps.find(s => s / bar * this.barW >= 90) || tsteps[tsteps.length - 1];
+    let prev = null, lastX = -1e9;
+    for (let i = Math.max(1, i0); i <= i1; i++) {
+      const k = Math.floor((d.t[i] + TZ) / tstep); if (prev === null) { prev = Math.floor((d.t[i - 1] + TZ) / tstep); }
+      if (k !== prev) {
+        const x = this.x(i);
+        if (x - lastX >= 70) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, PH); c.stroke(); c.fillText(this.opt.fmtTime(d.t[i], tstep >= 86400 || (d.t[i] + TZ) % 86400 < bar), x, PH + 12); lastX = x; }
+      }
+      prev = k;
+    }
     c.save(); c.beginPath(); c.rect(0, 0, PW, PH); c.clip();
     const L = this.layers, tags = [];
     // boxes behind candles

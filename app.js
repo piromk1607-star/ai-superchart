@@ -33,7 +33,8 @@ const fmtD = new Intl.DateTimeFormat('th-TH', { timeZone: tz, day: 'numeric', mo
 const fmtT = new Intl.DateTimeFormat('th-TH', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false });
 const fmtFull = new Intl.DateTimeFormat('th-TH', { timeZone: tz, day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 const tfSec = () => (TFS.find(x => x[0] === S.tf) || TFS[1])[2];
-const fmtTime = (t, short) => { const dt = new Date(t * 1000); return short ? (tfSec() >= 86400 ? fmtD.format(dt) : (fmtT.format(dt) === '07:00' || tfSec() >= 14400 ? fmtD.format(dt) : fmtT.format(dt))) : fmtFull.format(dt); };
+// fmtTime(t): full date + time; fmtTime(t, true): date only; fmtTime(t, false): time only
+const fmtTime = (t, dateLabel) => { const dt = new Date(t * 1000); return dateLabel === undefined ? fmtFull.format(dt) : dateLabel ? fmtD.format(dt) : fmtT.format(dt); };
 let digits = 2;
 const fx = v => (v == null || isNaN(v)) ? '–' : (+v).toFixed(digits);
 const spread = () => spreads[S.sym] ?? (LIVE[S.sym] ? LIVE[S.sym][2] : SPREAD[S.sym]) ?? 0;
